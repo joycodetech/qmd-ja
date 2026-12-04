@@ -339,19 +339,19 @@ describe("CLI Embed", () => {
     await runQmd(["collection", "add", "."], { env });
 
     // Vectors exist only for the active (non-default) model, as in an ONNX setup.
-    const db = openDatabase(testDbPath);
+    // Write real vector rows: since upstream v2.9.0, `update` drops
+    // content_vectors rows that have no stored vector and queues them again.
+    const store = createStore(testDbPath);
     try {
-      const hashes = db.prepare(`SELECT DISTINCT hash FROM documents WHERE active = 1`).all() as { hash: string }[];
+      const hashes = store.db.prepare(`SELECT DISTINCT hash FROM documents WHERE active = 1`).all() as { hash: string }[];
       expect(hashes.length).toBeGreaterThan(0);
-      const insert = db.prepare(
-        `INSERT OR REPLACE INTO content_vectors (hash, seq, pos, model, embed_fingerprint, total_chunks, embedded_at)
-         VALUES (?, 0, 0, ?, ?, 1, ?)`
-      );
+      store.ensureVecTable(3);
+      const now = new Date().toISOString();
       for (const { hash } of hashes) {
-        insert.run(hash, activeModel, getEmbeddingFingerprint(activeModel), new Date().toISOString());
+        store.insertEmbedding(hash, 0, 0, new Float32Array([1, 2, 3]), activeModel, now, 1, getEmbeddingFingerprint(activeModel));
       }
     } finally {
-      db.close();
+      store.close();
     }
 
     const { stdout, exitCode } = await runQmd(["update"], { env });
