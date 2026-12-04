@@ -1384,6 +1384,8 @@ Query ──► LLM Expansion ──► [Original, Variant 1, Variant 2]
 
 ## Model Configuration
 
+Remote embeddings and remote reranking are upstream qmd features and have not been tested in qmd-ja.
+
 Models are resolved in this order:
 
 1. index config `models`

@@ -8,12 +8,18 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, vi } from "vitest";
+import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
 import {
   LlamaCpp,
   getDefaultLlamaCpp,
   disposeDefaultLlamaCpp,
   resolveLlamaGpuMode,
   setNodeLlamaCppModuleForTest,
+  canWriteLlamaDir,
+  setLlamaDirWritableForTest,
   withNativeStdoutRedirectedToStderr,
   resolveParallelismOverride,
   resolveSafeParallelism,
@@ -29,17 +35,165 @@ import {
   withLLMSession,
   canUnloadLLM,
   SessionReleasedError,
+  inspectGgufFile,
   type RerankDocument,
   type ILLMSession,
+  type RerankResult,
 } from "../src/llm.js";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { logQueryEvent } from "../src/logger.js";
 
 vi.mock("../src/logger.js", () => ({
   logQueryEvent: vi.fn(),
 }));
+
+describe("inspectGgufFile", () => {
+  let dir: string;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "qmd-gguf-inspect-"));
+  });
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("missing file", () => {
+    const result = inspectGgufFile(join(dir, "does-not-exist.gguf"));
+    expect(result.exists).toBe(false);
+    expect(result.valid).toBe(false);
+    expect(result.kind).toBe("missing");
+  });
+
+  test("valid GGUF header", () => {
+    const filePath = join(dir, "valid.gguf");
+    const header = Buffer.alloc(16);
+    header.write("GGUF", 0, "ascii");
+    writeFileSync(filePath, header);
+
+    const result = inspectGgufFile(filePath);
+    expect(result.exists).toBe(true);
+    expect(result.valid).toBe(true);
+    expect(result.kind).toBe("gguf");
+    expect(result.magic).toBe("GGUF");
+  });
+
+  test("HTML error page is reported as html, not invalid", () => {
+    const filePath = join(dir, "html.gguf");
+    writeFileSync(filePath, "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>");
+
+    const result = inspectGgufFile(filePath);
+    expect(result.exists).toBe(true);
+    expect(result.valid).toBe(false);
+    expect(result.kind).toBe("html");
+  });
+
+  test("wrong magic bytes are reported as invalid (content was actually read)", () => {
+    const filePath = join(dir, "wrong-magic.gguf");
+    writeFileSync(filePath, Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]));
+
+    const result = inspectGgufFile(filePath);
+    expect(result.exists).toBe(true);
+    expect(result.valid).toBe(false);
+    expect(result.kind).toBe("invalid");
+    expect(result.magic).toBeDefined();
+  });
+
+  // A read/stat failure (fd exhaustion, a concurrent loader, a volume that
+  // briefly went away) must not be reported as "invalid": that kind means the
+  // content was read and confirmed bad, which is what drives validateGgufFile
+  // to delete the file. Opening a directory as if it were a file is a
+  // portable, privilege-free way to make open/read fail after stat has already
+  // succeeded, which is the shape of the real failure.
+  test("unreadable path (read fails after stat succeeds) is reported as unreadable, not invalid", () => {
+    const dirAsFile = join(dir, "actually-a-directory.gguf");
+    mkdirSync(dirAsFile);
+
+    const result = inspectGgufFile(dirAsFile);
+    expect(result.exists).toBe(true);
+    expect(result.valid).toBe(false);
+    expect(result.kind).toBe("unreadable");
+    // Nothing was read, so it must not claim to know the header.
+    expect(result.magic).toBeUndefined();
+    expect(result.details).toContain("cannot read model file");
+  });
+});
+
+describe("canWriteLlamaDir", () => {
+  test("checks the installed package even when package.json is not exported", () => {
+    const require = createRequire(import.meta.url);
+    const dir = join(dirname(dirname(require.resolve("node-llama-cpp"))), "llama");
+    let writable = true;
+    try {
+      accessSync(dir, constants.W_OK);
+    } catch {
+      writable = false;
+    }
+    expect(canWriteLlamaDir()).toBe(writable);
+  });
+
+  test("returns true when llama/ exists and is writable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "qmd-llama-rw-"));
+    mkdirSync(join(dir, "llama"));
+    try {
+      expect(canWriteLlamaDir(dir)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns false when the package directory is missing", () => {
+    expect(canWriteLlamaDir("/tmp/qmd-no-such-llama-pkg")).toBe(false);
+  });
+
+  test("returns false when llama/ exists but is not writable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "qmd-llama-ro-"));
+    const llamaDir = join(dir, "llama");
+    mkdirSync(llamaDir, { mode: 0o555 });
+    chmodSync(llamaDir, 0o555);
+    try {
+      expect(canWriteLlamaDir(dir)).toBe(false);
+    } finally {
+      chmodSync(llamaDir, 0o755);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ensureLlama uses build:never when the llama dir is read-only", async () => {
+    const prevGpu = process.env.QMD_LLAMA_GPU;
+    const prevForceCpu = process.env.QMD_FORCE_CPU;
+    delete process.env.QMD_LLAMA_GPU;
+    delete process.env.QMD_FORCE_CPU;
+
+    const calls: Array<Record<string, unknown>> = [];
+    setNodeLlamaCppModuleForTest({
+      LlamaLogLevel: { error: "error" },
+      resolveModelFile: vi.fn(),
+      LlamaChatSession: vi.fn() as any,
+      getLlama: vi.fn(async (options: Record<string, unknown>) => {
+        calls.push(options);
+        return { gpu: false, cpuMathCores: 4, dispose: async () => {} } as any;
+      }),
+    });
+    // After the module mock: that helper clears the writability override.
+    setLlamaDirWritableForTest(false);
+
+    try {
+      const llm = new LlamaCpp();
+      await (llm as any).ensureLlama();
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls[0]?.build).toBe("never");
+      expect(calls[0]?.skipDownload).toBe(true);
+    } finally {
+      setLlamaDirWritableForTest(undefined);
+      setNodeLlamaCppModuleForTest(null);
+      if (prevGpu === undefined) delete process.env.QMD_LLAMA_GPU;
+      else process.env.QMD_LLAMA_GPU = prevGpu;
+      if (prevForceCpu === undefined) delete process.env.QMD_FORCE_CPU;
+      else process.env.QMD_FORCE_CPU = prevForceCpu;
+    }
+  });
+});
+
 
 describe("model download progress (#776)", () => {
   test("pullModels hides node-llama-cpp CLI progress by default", async () => {
@@ -683,7 +837,7 @@ describe("LlamaCpp rerank deduping", () => {
       detokenize: (tokens: string[]) => tokens.join(""),
     });
 
-    const result = await llm.rerank("query", [
+    const result: RerankResult = await llm.rerank("query", [
       { file: "a.md", text: "shared chunk" },
       { file: "b.md", text: "shared chunk" },
       { file: "c.md", text: "different chunk" },
