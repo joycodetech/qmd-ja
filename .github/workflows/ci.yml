@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# CI runners have no GPU; skip the CUDA binary download in onnxruntime-node's
+# install script (the download returns 404).
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
   test-node:
     name: Node ${{ matrix.node-version }} (${{ matrix.os }})
@@ -36,6 +41,14 @@ jobs:
 
       - run: npm install
 
+      # Lint は止めている（2026-12-05、PR #28）。
+      # 上流 v2.9.0 で入った oxlint の規則が、qmd-ja 独自のテストの vi.mock 等
+      # （test/llm.test.ts:45・1593、test/store.test.ts:84）を指摘して落ちるため。
+      # 上流追従では CI の設定は qmd-ja 側を残す方針。テストを書き直すか規則を
+      # 調整したら戻す。
+      # - name: Lint
+      #   run: npx oxlint
+
       - name: Tests
         run: npx vitest run --reporter=verbose --testTimeout 60000 test/
         env:
@@ -54,7 +67,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          # Memory-budget tests assert peak RSS, so CI pins 1.4.4.
+          bun-version: "1.4.4"
 
       - name: Install SQLite (Ubuntu)
         if: runner.os == 'Linux'
@@ -73,3 +87,9 @@ jobs:
           CI: true
           DYLD_LIBRARY_PATH: /opt/homebrew/opt/sqlite/lib
           LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu
+
+      - name: Formal model checks
+        if: runner.os == 'Linux'
+        run: bun scripts/check-formal.ts
+        env:
+          CI: true

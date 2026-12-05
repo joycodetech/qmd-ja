@@ -69,3 +69,12 @@ describe("package grammar distribution", () => {
     expect(script).toContain("tree-sitter-typescript/tree-sitter-tsx.wasm");
   });
 });
+
+describe("Nix flake package layout", () => {
+  test("installPhase copies src/ and package.json to the same package root", () => {
+    const flake = readFileSync(new URL("flake.nix", root), "utf8");
+
+    expect(flake).toContain("cp -r src $out/lib/qmd/");
+    expect(flake).toContain("cp package.json $out/lib/qmd/");
+  });
+});
