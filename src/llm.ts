@@ -2094,12 +2094,9 @@ export class LlamaCpp implements LLM {
     const includeLexical = options.includeLexical ?? true;
     const context = options.context;
 
-    // qmd-ja keeps caller intent in the expansion prompt (upstream #818 drops
-    // it; kept here on purpose when 8b6e890 was taken in on 2026-08-31).
-    const intent = options.intent;
-    const prompt = intent
-      ? `/no_think Expand this search query: ${query}\nQuery intent: ${intent}`
-      : `/no_think Expand this search query: ${query}`;
+    // Intent guides reranking and snippet selection. Including it in the
+    // expansion prompt makes its instructions leak into the sub-queries.
+    const prompt = `/no_think Expand this search query: ${query}`;
 
     // Set up inside the try so any failure (grammar creation, context
     // allocation/VRAM, session prompt) falls back to the original query
