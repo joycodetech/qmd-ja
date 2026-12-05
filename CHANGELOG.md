@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.9.0-ja.1] - 2026-12-05
+
 Sync with upstream `tobi/qmd` v2.9.0 (previous sync: 2026-09-03, v2.8.3-ja.1). See the [2.9.0] entry below for the upstream changes: document processors, metadata filtering, remote model support, a llama.cpp update, and hardened concurrent indexing and MCP shutdown.
 
 ### Query expansion
