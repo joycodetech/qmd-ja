@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
 
+# The runner has no GPU; skip the CUDA binary download in onnxruntime-node's
+# install script (the download returns 404). Same setting as ci.yml.
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
   publish:
     runs-on: ubuntu-latest
