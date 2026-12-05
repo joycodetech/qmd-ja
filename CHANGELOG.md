@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+Sync with upstream `tobi/qmd` v2.9.0 (previous sync: 2026-09-03, v2.8.3-ja.1). See the [2.9.0] entry below for the upstream changes: document processors, metadata filtering, remote model support, a llama.cpp update, and hardened concurrent indexing and MCP shutdown.
+
+### Query expansion
+
+- Caller `intent` no longer enters the query-expansion prompt, following upstream #818. Intent still steers reranking and snippet/chunk selection. In 2.8.3-ja.x the expansion cache already ignored intent while the prompt still used it, so a cached expansion made for one intent was replayed for another.
+
 ## [2.9.0] - 2026-11-17
 
 QMD adds document processors, metadata filtering, and remote model support.
