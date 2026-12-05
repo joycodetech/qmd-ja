@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# CI runners have no GPU; skip the CUDA binary download in onnxruntime-node's
+# install script (the download returns 404).
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
   test-node:
     name: Node ${{ matrix.node-version }} (${{ matrix.os }})
